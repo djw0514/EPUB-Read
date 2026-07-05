@@ -2,13 +2,15 @@
 
 一个功能丰富的在线 EPUB 电子书阅读器，支持文字和图片显示、字体调整、主题切换、双页模式等功能。网页版阅读链接 https://epub.space.minimaxi.com/
 
+当前根目录版本是原生 JavaScript 静态应用，所有运行所需脚本均从本地 `libs/` 加载，可直接离线打开。
+
 ## 功能特性
 
 ### 📚 核心功能
 - **EPUB 文件支持**：支持标准 EPUB 格式电子书
 - **拖拽上传**：支持拖拽文件或点击上传
 - **书架管理**：自动保存已导入的电子书，支持快速访问
-- **阅读进度**：自动记录阅读位置，下次打开继续阅读
+- **阅读进度**：自动记录阅读位置和 EPUB CFI，下次从书架打开时继续阅读
 
 ### 📖 阅读体验
 - **翻页方式**：
@@ -54,7 +56,7 @@
 
 ### 4. 管理书架
 - 点击书架按钮查看已导入的电子书
-- 点击"阅读"按钮打开电子书
+- 点击"阅读"按钮打开电子书并恢复上次阅读位置
 - 点击"删除"按钮从书架移除
 
 ## 快捷键
@@ -72,8 +74,9 @@
 - **前端框架**：原生 JavaScript (ES6+)
 - **EPUB 解析**：[Epub.js](https://github.com/futurepress/epub.js/)
 - **文件压缩**：JSZip
+- **依赖加载**：本地 `libs/epub.js`、`libs/jszip.min.js`，不依赖 CDN 才能启动
 - **数据存储**：
-  - LocalStorage（设置和书架信息）
+  - LocalStorage（设置、书架信息、阅读 CFI）
   - IndexedDB（电子书文件数据）
 
 ## 浏览器兼容性
@@ -98,13 +101,20 @@ epub-reader/
 
 ## 最近更新
 
-### Bug 修复 (最新)
-- ✅ 修复单页模式显示问题
-- ✅ 修复双页模式布局错误
-- ✅ 改进样式应用逻辑
-- ✅ 优化翻页边界检测
+### Bug 修复 (2026-07-05)
+- 修复本地 `libs/epub.js` 损坏导致离线运行失败的问题
+- 页面改为加载本地 JSZip 和 Epub.js，降低 CDN 不可用带来的启动风险
+- 保存并恢复 EPUB CFI，书架打开书籍时可回到上次阅读位置
+- 统一导入和书架打开的阅读器创建流程，避免旧 iframe 和旧状态残留
+- 书架和目录渲染改用 DOM API，避免 EPUB 元数据通过 `innerHTML` 注入页面
+- 增强 IndexedDB 错误处理，保存或读取失败时给出提示
 
-详见 [BUGFIX.md](BUGFIX.md)
+## 验证
+
+```powershell
+node --check app.js
+node -e "const fs=require('fs'), vm=require('vm'); const ctx={window:{}, self:{}, console}; ctx.window.window=ctx.window; ctx.window.self=ctx.window; ctx.self=ctx.window; vm.runInNewContext(fs.readFileSync('libs/jszip.min.js','utf8'), ctx.window); vm.runInNewContext(fs.readFileSync('libs/epub.js','utf8'), ctx.window); console.log(typeof ctx.window.JSZip, typeof ctx.window.ePub, ctx.window.ePub && ctx.window.ePub.VERSION);"
+```
 
 ## 已知问题
 
@@ -132,4 +142,3 @@ MIT License
 ## 联系方式
 
 如有问题或建议，请通过 GitHub Issues 联系。
-"# EPUB-Read" 
