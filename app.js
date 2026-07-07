@@ -21,7 +21,9 @@ class EpubReader {
         this.resizeTimer = null;
         this.bookSessionId = 0;
         this.dbName = 'EpubReaderDB';
-        this.dbVersion = 2;
+        this.dbVersion = 3;
+        this.bookStoreName = 'bookFiles';
+        this.legacyBookStoreName = 'books';
 
         // 设置选项（默认值）
         this.settings = {
@@ -431,15 +433,18 @@ class EpubReader {
     loadEpub(file) {
         const sessionId = this.startBookSession();
         const reader = new FileReader();
-        reader.onload = (e) => {
+        reader.onload = async (e) => {
             if (!this.isActiveSession(sessionId)) return;
 
             const bookData = e.target.result;
             this.bookData = bookData;
             const fileName = file.name;
-            const existingBook = this.bookshelf.find(b => b.fileName === fileName);
 
             try {
+                const bookId = await this.createBookId(bookData, file);
+                if (!this.isActiveSession(sessionId)) return;
+
+                const existingBook = this.findBookshelfBookById(bookId);
                 this.resetReader();
                 this.book = ePub(bookData);
                 const book = this.book;
@@ -447,12 +452,15 @@ class EpubReader {
                 // 默认信息，防止 metadata 加载失败
                 const bookInfo = {
                     ...existingBook,
-                    title: fileName.replace('.epub', ''),
+                    id: bookId,
+                    title: existingBook?.title || fileName.replace(/\.epub$/i, ''),
                     author: existingBook?.author || '未知作者',
                     cover: existingBook?.cover || null,
                     fileName: fileName,
+                    fileSize: file.size,
+                    lastModified: file.lastModified || null,
                     lastRead: new Date().toISOString(),
-                    progress: existingBook?.progress || 0,
+                    progress: existingBook?.progress ?? 0,
                     cfi: existingBook?.cfi || null
                 };
                 this.currentBookInfo = bookInfo;
@@ -477,6 +485,46 @@ class EpubReader {
             this.showNotification('读取电子书文件失败');
         };
         reader.readAsArrayBuffer(file);
+    }
+
+    async createBookId(bookData, file) {
+        const cryptoApi = globalThis.crypto;
+        if (cryptoApi && cryptoApi.subtle) {
+            const hashBuffer = await cryptoApi.subtle.digest('SHA-256', bookData);
+            const hashArray = Array.from(new Uint8Array(hashBuffer));
+            return 'sha256:' + hashArray.map(byte => byte.toString(16).padStart(2, '0')).join('');
+        }
+
+        if (file) {
+            return `file:${file.name}:${file.size}:${file.lastModified || 0}`;
+        }
+
+        throw new Error('无法生成书籍唯一标识');
+    }
+
+    findBookshelfBookById(bookId) {
+        return this.bookshelf.find(book => book.id === bookId);
+    }
+
+    getBookStorageKey(book) {
+        return book?.id || book?.fileName || null;
+    }
+
+    findBookshelfIndexByKey(bookKey) {
+        return this.bookshelf.findIndex(book => this.getBookStorageKey(book) === bookKey);
+    }
+
+    findBookshelfIndexForBook(bookInfo, { matchLegacyByFileName = true } = {}) {
+        if (bookInfo?.id) {
+            const idIndex = this.bookshelf.findIndex(book => book.id === bookInfo.id);
+            if (idIndex >= 0) return idIndex;
+        }
+
+        if (matchLegacyByFileName && bookInfo?.fileName) {
+            return this.bookshelf.findIndex(book => !book.id && book.fileName === bookInfo.fileName);
+        }
+
+        return -1;
     }
 
     // 辅助方法：分离元数据获取逻辑
@@ -624,7 +672,7 @@ class EpubReader {
                     const cfi = this.currentLocation.start.cfi;
                     this.currentBookInfo.progress = percentage;
                     this.currentBookInfo.cfi = cfi;
-                    this.updateBookshelfProgress(this.currentBookInfo.fileName, percentage, cfi);
+                    this.updateBookshelfProgress(this.currentBookInfo, percentage, cfi);
                 }
             } catch (e) {
                 console.warn('更新进度失败:', e);
@@ -955,8 +1003,8 @@ class EpubReader {
     }
 
     addToBookshelf(bookInfo, bookData) {
-        return this.saveBookData(bookInfo.fileName, bookData).then(() => {
-            this.upsertBookshelfBook(bookInfo);
+        return this.saveBookData(bookInfo.id, bookData, bookInfo.fileName).then(() => {
+            this.upsertBookshelfBook(bookInfo, { matchLegacyByFileName: false });
             this.saveBookshelf();
         }).catch((error) => {
             console.error('保存书籍数据失败:', error);
@@ -964,8 +1012,8 @@ class EpubReader {
         });
     }
 
-    upsertBookshelfBook(bookInfo) {
-        const existingIndex = this.bookshelf.findIndex(b => b.fileName === bookInfo.fileName);
+    upsertBookshelfBook(bookInfo, options) {
+        const existingIndex = this.findBookshelfIndexForBook(bookInfo, options);
         if (existingIndex >= 0) {
             this.bookshelf[existingIndex] = { ...this.bookshelf[existingIndex], ...bookInfo };
         } else {
@@ -974,40 +1022,46 @@ class EpubReader {
     }
 
     updateBookshelfBook(bookInfo) {
-        const index = this.bookshelf.findIndex(b => b.fileName === bookInfo.fileName);
+        const index = this.findBookshelfIndexForBook(bookInfo);
         if (index >= 0) {
             this.bookshelf[index] = { ...this.bookshelf[index], ...bookInfo };
             this.saveBookshelf();
         }
     }
 
-    updateBookshelfProgress(fileName, progress, cfi) {
-        const book = this.bookshelf.find(b => b.fileName === fileName);
-        if (book) {
-            book.progress = progress;
+    updateBookshelfProgress(bookInfo, progress, cfi) {
+        const index = this.findBookshelfIndexForBook(bookInfo);
+        if (index >= 0) {
+            this.bookshelf[index].progress = progress;
             if (cfi) {
-                book.cfi = cfi;
+                this.bookshelf[index].cfi = cfi;
             }
-            book.lastRead = new Date().toISOString();
+            this.bookshelf[index].lastRead = new Date().toISOString();
             this.saveBookshelf();
         }
     }
 
-    removeFromBookshelf(fileName) {
-        const index = this.bookshelf.findIndex(b => b.fileName === fileName);
+    removeFromBookshelf(bookKey) {
+        const index = this.findBookshelfIndexByKey(bookKey);
         if (index >= 0) {
-            this.bookshelf.splice(index, 1);
+            const [book] = this.bookshelf.splice(index, 1);
             this.saveBookshelf();
-            this.deleteBookData(fileName);
+            this.deleteBookData(book);
             this.renderBookshelf();
             this.showNotification('已从书架移除');
         }
     }
 
-    openBookFromBookshelf(fileName) {
+    openBookFromBookshelf(bookKey) {
+        const bookInfo = this.bookshelf[this.findBookshelfIndexByKey(bookKey)];
+        if (!bookInfo) {
+            this.showNotification('书架中找不到该书籍');
+            return;
+        }
+
         const sessionId = this.startBookSession();
         this.showNotification('正在加载书籍...');
-        this.loadBookData(fileName).then(bookData => {
+        this.loadBookData(bookInfo).then(async bookData => {
             if (!this.isActiveSession(sessionId)) return;
 
             if (bookData) {
@@ -1015,12 +1069,21 @@ class EpubReader {
                     this.resetReader();
                     this.bookData = bookData;
                     this.book = ePub(bookData);
-                    const bookInfo = this.bookshelf.find(b => b.fileName === fileName);
-                    if (!bookInfo) {
-                        this.showNotification('书架中找不到该书籍');
-                        return;
+
+                    const currentBookInfo = { ...bookInfo };
+                    if (!currentBookInfo.id) {
+                        try {
+                            currentBookInfo.id = await this.createBookId(bookData);
+                            if (!this.isActiveSession(sessionId)) return;
+                            await this.saveBookData(currentBookInfo.id, bookData, currentBookInfo.fileName);
+                            this.upsertBookshelfBook(currentBookInfo);
+                            this.saveBookshelf();
+                        } catch (error) {
+                            console.warn('升级旧书籍标识失败:', error);
+                        }
                     }
-                    this.currentBookInfo = { ...bookInfo };
+
+                    this.currentBookInfo = currentBookInfo;
 
                     this.createRendition();
                     this.displayCurrentBook(this.currentBookInfo?.cfi, sessionId).then(() => {
@@ -1102,8 +1165,9 @@ class EpubReader {
             actions.append(readBtn, deleteBtn);
 
             bookItem.append(cover, bookInfo, actions);
-            bookItem.querySelector('.read-btn').addEventListener('click', (e) => { e.stopPropagation(); this.openBookFromBookshelf(book.fileName); });
-            bookItem.querySelector('.delete-btn').addEventListener('click', (e) => { e.stopPropagation(); if(confirm('删除?')) this.removeFromBookshelf(book.fileName); });
+            const bookKey = this.getBookStorageKey(book);
+            bookItem.querySelector('.read-btn').addEventListener('click', (e) => { e.stopPropagation(); this.openBookFromBookshelf(bookKey); });
+            bookItem.querySelector('.delete-btn').addEventListener('click', (e) => { e.stopPropagation(); if(confirm('删除?')) this.removeFromBookshelf(bookKey); });
             this.bookshelfList.appendChild(bookItem);
         });
     }
@@ -1137,15 +1201,29 @@ class EpubReader {
         return Math.max(0, Math.min(100, value));
     }
 
-    saveBookData(fileName, bookData) {
+    ensureBookStores(db) {
+        if (!db.objectStoreNames.contains(this.bookStoreName)) {
+            db.createObjectStore(this.bookStoreName, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(this.legacyBookStoreName)) {
+            db.createObjectStore(this.legacyBookStoreName, { keyPath: 'fileName' });
+        }
+    }
+
+    saveBookData(bookId, bookData, fileName) {
         return new Promise((resolve, reject) => {
             const request = indexedDB.open(this.dbName, this.dbVersion);
             request.onerror = () => reject(request.error);
             request.onsuccess = () => {
                 const db = request.result;
                 try {
-                    const tx = db.transaction(['books'], 'readwrite');
-                    tx.objectStore('books').put({ fileName, data: bookData, savedAt: new Date().toISOString() });
+                    const tx = db.transaction([this.bookStoreName], 'readwrite');
+                    tx.objectStore(this.bookStoreName).put({
+                        id: bookId,
+                        fileName,
+                        data: bookData,
+                        savedAt: new Date().toISOString()
+                    });
                     tx.oncomplete = () => resolve();
                     tx.onerror = () => reject(tx.error);
                     tx.onabort = () => reject(tx.error);
@@ -1155,20 +1233,52 @@ class EpubReader {
             };
             request.onupgradeneeded = (e) => {
                 const db = e.target.result;
-                if (!db.objectStoreNames.contains('books')) db.createObjectStore('books', { keyPath: 'fileName' });
+                this.ensureBookStores(db);
             };
         });
     }
 
-    loadBookData(fileName) {
+    loadBookData(bookInfo) {
         return new Promise((resolve, reject) => {
             const request = indexedDB.open(this.dbName, this.dbVersion);
             request.onerror = () => reject(request.error);
             request.onsuccess = () => {
                 const db = request.result;
+                const loadLegacyBookData = () => {
+                    if (!bookInfo?.fileName || !db.objectStoreNames.contains(this.legacyBookStoreName)) {
+                        resolve(null);
+                        return;
+                    }
+
+                    try {
+                        const legacyReq = db
+                            .transaction([this.legacyBookStoreName], 'readonly')
+                            .objectStore(this.legacyBookStoreName)
+                            .get(bookInfo.fileName);
+                        legacyReq.onsuccess = () => resolve(legacyReq.result ? legacyReq.result.data : null);
+                        legacyReq.onerror = () => reject(legacyReq.error);
+                    } catch (error) {
+                        reject(error);
+                    }
+                };
+
+                if (!bookInfo?.id || !db.objectStoreNames.contains(this.bookStoreName)) {
+                    loadLegacyBookData();
+                    return;
+                }
+
                 try {
-                    const req = db.transaction(['books'], 'readonly').objectStore('books').get(fileName);
-                    req.onsuccess = () => resolve(req.result ? req.result.data : null);
+                    const req = db
+                        .transaction([this.bookStoreName], 'readonly')
+                        .objectStore(this.bookStoreName)
+                        .get(bookInfo.id);
+                    req.onsuccess = () => {
+                        if (req.result) {
+                            resolve(req.result.data);
+                        } else {
+                            loadLegacyBookData();
+                        }
+                    };
                     req.onerror = () => reject(req.error);
                 } catch (error) {
                     reject(error);
@@ -1176,31 +1286,31 @@ class EpubReader {
             };
             request.onupgradeneeded = (e) => {
                  const db = e.target.result;
-                 if (!db.objectStoreNames.contains('books')) db.createObjectStore('books', { keyPath: 'fileName' });
+                 this.ensureBookStores(db);
             };
         });
     }
     
-    deleteBookData(fileName) {
+    deleteBookData(bookInfo) {
         return new Promise((resolve) => {
             const request = indexedDB.open(this.dbName, this.dbVersion);
             request.onerror = () => resolve();
             request.onupgradeneeded = (e) => {
                 const db = e.target.result;
-                if (!db.objectStoreNames.contains('books')) {
-                    db.createObjectStore('books', { keyPath: 'fileName' });
-                }
+                this.ensureBookStores(db);
             };
             request.onsuccess = () => {
                 const db = request.result;
-                if (!db.objectStoreNames.contains('books')) {
+                const storeName = bookInfo?.id ? this.bookStoreName : this.legacyBookStoreName;
+                const storeKey = bookInfo?.id || bookInfo?.fileName;
+                if (!storeKey || !db.objectStoreNames.contains(storeName)) {
                     resolve();
                     return;
                 }
 
                 try {
-                    const tx = db.transaction(['books'], 'readwrite');
-                    tx.objectStore('books').delete(fileName);
+                    const tx = db.transaction([storeName], 'readwrite');
+                    tx.objectStore(storeName).delete(storeKey);
                     tx.oncomplete = () => resolve();
                     tx.onerror = () => resolve();
                     tx.onabort = () => resolve();
