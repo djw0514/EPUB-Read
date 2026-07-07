@@ -750,9 +750,68 @@ body {
 }
 
 .theme-dark .toc-panel,
-.theme-dark .settings-panel {
+.theme-dark .settings-panel,
+.theme-dark .bookshelf-panel {
     background-color: #2d2d2d;
     border-color: #404040;
+}
+
+.theme-dark .bookshelf-item {
+    background-color: #363636;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+
+.theme-dark .bookshelf-item:hover {
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+}
+
+.theme-dark .book-title {
+    color: #e0e0e0;
+}
+
+.theme-dark .book-author,
+.theme-dark .progress-text,
+.theme-dark .placeholder-text,
+.theme-dark .theme-btn span,
+.theme-dark .color-setting-item label,
+.theme-dark .range-input + span,
+.theme-dark #fontSizeDisplay {
+    color: #aaa;
+}
+
+.theme-dark .book-progress .progress-bar {
+    background-color: #505050;
+}
+
+.theme-dark .book-cover-default {
+    background-color: #505050;
+    color: #9a9a9a;
+}
+
+.theme-dark .read-btn {
+    background-color: #1e3a5f;
+    color: #90caf9;
+}
+
+.theme-dark .read-btn:hover {
+    background-color: #90caf9;
+    color: #102033;
+}
+
+.theme-dark .delete-btn {
+    background-color: #5a2328;
+    color: #ffb4ba;
+}
+
+.theme-dark .delete-btn:hover {
+    background-color: #ffb4ba;
+    color: #3a1518;
+}
+
+.theme-dark .color-picker,
+.theme-dark .range-input {
+    background-color: #404040;
+    border-color: #505050;
 }
 
 .theme-dark .toc-item {

@@ -24,6 +24,7 @@ class EpubReader {
         this.dbVersion = 3;
         this.bookStoreName = 'bookFiles';
         this.legacyBookStoreName = 'books';
+        this.maxCoverDataUrlLength = 200000;
 
         // 设置选项（默认值）
         this.settings = {
@@ -531,8 +532,8 @@ class EpubReader {
     saveBookInfoWithMetadata(book, bookInfo, bookData, sessionId) {
         Promise.all([
             book.loaded.metadata.catch(() => null),
-            book.loaded.cover.catch(() => null)
-        ]).then(([metadata, coverUrl]) => {
+            this.getPersistentCoverDataUrl(book).catch(() => null)
+        ]).then(([metadata, coverDataUrl]) => {
             if (!this.isActiveSession(sessionId) || this.currentBookInfo !== bookInfo || this.book !== book) {
                 return;
             }
@@ -541,15 +542,56 @@ class EpubReader {
                 bookInfo.title = metadata.title || bookInfo.title;
                 bookInfo.author = metadata.creator || bookInfo.author;
             }
-            // 注意：这里仍然存在 LocalStorage 容量风险，建议限制 cover 大小
-            if (coverUrl && typeof coverUrl === 'string' && coverUrl.length < 50000) { 
-                bookInfo.cover = coverUrl;
+            if (coverDataUrl) {
+                bookInfo.cover = coverDataUrl;
             }
             this.addToBookshelf(bookInfo, bookData);
         }).catch((error) => {
             if (!this.isActiveSession(sessionId)) return;
             console.warn('保存书籍元数据失败:', error);
         });
+    }
+
+    async getPersistentCoverDataUrl(book) {
+        if (!book || typeof book.coverUrl !== 'function') return null;
+
+        const coverSource = await book.coverUrl();
+        return this.coverSourceToDataUrl(coverSource);
+    }
+
+    async coverSourceToDataUrl(src) {
+        if (!this.isSafeImageSource(src)) return null;
+
+        const value = src.trim();
+        if (/^data:image\//i.test(value)) {
+            return this.limitCoverDataUrl(value);
+        }
+
+        if (typeof fetch !== 'function') return null;
+
+        const response = await fetch(value);
+        if (!response.ok) return null;
+
+        const blob = await response.blob();
+        if (blob.type && !blob.type.startsWith('image/')) return null;
+
+        const dataUrl = await this.blobToDataUrl(blob);
+        return this.limitCoverDataUrl(dataUrl);
+    }
+
+    blobToDataUrl(blob) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(blob);
+        });
+    }
+
+    limitCoverDataUrl(dataUrl) {
+        if (typeof dataUrl !== 'string') return null;
+        if (!/^data:image\//i.test(dataUrl)) return null;
+        return dataUrl.length <= this.maxCoverDataUrlLength ? dataUrl : null;
     }
 
     loadTableOfContents(book = this.book, sessionId) {
@@ -1301,16 +1343,25 @@ class EpubReader {
             };
             request.onsuccess = () => {
                 const db = request.result;
-                const storeName = bookInfo?.id ? this.bookStoreName : this.legacyBookStoreName;
-                const storeKey = bookInfo?.id || bookInfo?.fileName;
-                if (!storeKey || !db.objectStoreNames.contains(storeName)) {
+                const deleteTargets = [];
+                if (bookInfo?.id && db.objectStoreNames.contains(this.bookStoreName)) {
+                    deleteTargets.push({ storeName: this.bookStoreName, key: bookInfo.id });
+                }
+                if (bookInfo?.fileName && db.objectStoreNames.contains(this.legacyBookStoreName)) {
+                    deleteTargets.push({ storeName: this.legacyBookStoreName, key: bookInfo.fileName });
+                }
+
+                if (deleteTargets.length === 0) {
                     resolve();
                     return;
                 }
 
                 try {
-                    const tx = db.transaction([storeName], 'readwrite');
-                    tx.objectStore(storeName).delete(storeKey);
+                    const storeNames = [...new Set(deleteTargets.map(target => target.storeName))];
+                    const tx = db.transaction(storeNames, 'readwrite');
+                    deleteTargets.forEach(target => {
+                        tx.objectStore(target.storeName).delete(target.key);
+                    });
                     tx.oncomplete = () => resolve();
                     tx.onerror = () => resolve();
                     tx.onabort = () => resolve();
@@ -1322,4 +1373,10 @@ class EpubReader {
     }
 }
 
-document.addEventListener('DOMContentLoaded', () => { window.epubReader = new EpubReader(); });
+if (typeof document !== 'undefined') {
+    document.addEventListener('DOMContentLoaded', () => { window.epubReader = new EpubReader(); });
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = EpubReader;
+}
