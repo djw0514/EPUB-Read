@@ -515,7 +515,9 @@ class EpubReader {
         return this.bookshelf.findIndex(book => this.getBookStorageKey(book) === bookKey);
     }
 
-    findBookshelfIndexForBook(bookInfo, { matchLegacyByFileName = true } = {}) {
+    findBookshelfIndexForBook(bookInfo, options = {}) {
+        const matchLegacyByFileName = options.matchLegacyByFileName ?? !bookInfo?.id;
+
         if (bookInfo?.id) {
             const idIndex = this.bookshelf.findIndex(book => book.id === bookInfo.id);
             if (idIndex >= 0) return idIndex;
@@ -921,11 +923,39 @@ class EpubReader {
     loadBookshelf() {
         try {
             const data = localStorage.getItem('epub-bookshelf');
-            return data ? JSON.parse(data) : [];
+            const parsedBookshelf = data ? JSON.parse(data) : [];
+            return this.normalizeBookshelf(parsedBookshelf);
         } catch (e) {
             console.error('加载书架失败:', e);
             return [];
         }
+    }
+
+    normalizeBookshelf(bookshelf) {
+        if (!Array.isArray(bookshelf)) return [];
+
+        return bookshelf.reduce((normalizedBooks, book) => {
+            if (!book || typeof book !== 'object') return normalizedBooks;
+
+            const normalizedBook = { ...book };
+            if (!this.getBookStorageKey(normalizedBook)) return normalizedBooks;
+
+            normalizedBook.progress = this.normalizeProgress(normalizedBook.progress);
+            if (typeof normalizedBook.lastRead !== 'string' || Number.isNaN(Date.parse(normalizedBook.lastRead))) {
+                normalizedBook.lastRead = new Date(0).toISOString();
+            }
+            if (typeof normalizedBook.title !== 'string' || !normalizedBook.title.trim()) {
+                normalizedBook.title = typeof normalizedBook.fileName === 'string' && normalizedBook.fileName
+                    ? normalizedBook.fileName.replace(/\.epub$/i, '')
+                    : '未知书籍';
+            }
+            if (typeof normalizedBook.author !== 'string' || !normalizedBook.author.trim()) {
+                normalizedBook.author = '未知作者';
+            }
+
+            normalizedBooks.push(normalizedBook);
+            return normalizedBooks;
+        }, []);
     }
 
     saveBookshelf() {
@@ -1118,7 +1148,7 @@ class EpubReader {
                             currentBookInfo.id = await this.createBookId(bookData);
                             if (!this.isActiveSession(sessionId)) return;
                             await this.saveBookData(currentBookInfo.id, bookData, currentBookInfo.fileName);
-                            this.upsertBookshelfBook(currentBookInfo);
+                            this.upsertBookshelfBook(currentBookInfo, { matchLegacyByFileName: true });
                             this.saveBookshelf();
                         } catch (error) {
                             console.warn('升级旧书籍标识失败:', error);
@@ -1347,7 +1377,7 @@ class EpubReader {
                 if (bookInfo?.id && db.objectStoreNames.contains(this.bookStoreName)) {
                     deleteTargets.push({ storeName: this.bookStoreName, key: bookInfo.id });
                 }
-                if (bookInfo?.fileName && db.objectStoreNames.contains(this.legacyBookStoreName)) {
+                if (this.shouldDeleteLegacyBookData(bookInfo) && db.objectStoreNames.contains(this.legacyBookStoreName)) {
                     deleteTargets.push({ storeName: this.legacyBookStoreName, key: bookInfo.fileName });
                 }
 
@@ -1370,6 +1400,17 @@ class EpubReader {
                 }
             };
         });
+    }
+
+    shouldDeleteLegacyBookData(bookInfo) {
+        if (!bookInfo?.fileName) return false;
+        if (!bookInfo.id) return true;
+        return !this.hasLegacyBookshelfEntry(bookInfo.fileName);
+    }
+
+    hasLegacyBookshelfEntry(fileName) {
+        if (!Array.isArray(this.bookshelf)) return false;
+        return this.bookshelf.some(book => !book?.id && book.fileName === fileName);
     }
 }
 
