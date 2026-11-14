@@ -3,16 +3,17 @@ const fs = require('fs');
 const path = require('path');
 
 const root = path.resolve(__dirname, '..');
-const appJs = fs.readFileSync(path.join(root, 'app.js'), 'utf8');
-const stylesCss = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
 const testIconsHtml = fs.readFileSync(path.join(root, 'test-icons.html'), 'utf8');
 const EpubReader = require(path.join(root, 'app.js'));
+const ReaderStorage = require(path.join(root, 'reader-storage.js'));
 
 function createReader() {
     const reader = Object.create(EpubReader.prototype);
     reader.bookStoreName = 'bookFiles';
     reader.legacyBookStoreName = 'books';
     reader.maxCoverDataUrlLength = 64;
+    reader.storage = new ReaderStorage();
+    reader.pendingProgress = new Map();
     return reader;
 }
 
@@ -34,7 +35,7 @@ async function withGlobal(name, value, fn) {
 
 async function collectDeleteTargets(reader, bookInfo) {
     const deletes = [];
-    const storeNames = [reader.bookStoreName, reader.legacyBookStoreName];
+    const storeNames = [reader.bookStoreName, reader.legacyBookStoreName, 'covers', 'locations'];
     const indexedDB = {
         open() {
             const request = {};
@@ -97,17 +98,6 @@ async function run() {
         'unsafe image protocols must stay blocked'
     );
 
-    assert(appJs.includes('book.coverUrl'), 'metadata save path should use book.coverUrl()');
-    assert(!appJs.includes('book.loaded.cover'), 'metadata save path must not persist internal cover hrefs');
-
-    assert(stylesCss.includes('.theme-dark .bookshelf-panel'), 'dark theme must style bookshelf panel');
-    assert(stylesCss.includes('.theme-dark .bookshelf-item'), 'dark theme must style bookshelf items');
-    assert(stylesCss.includes('.theme-dark .book-title'), 'dark theme must style bookshelf titles');
-    assert(stylesCss.includes('.theme-dark .read-btn'), 'dark theme must style bookshelf action buttons');
-
-    assert(appJs.includes('deleteTargets.push({ storeName: this.bookStoreName'), 'deleteBookData must delete new store records');
-    assert(appJs.includes('deleteTargets.push({ storeName: this.legacyBookStoreName'), 'deleteBookData must delete legacy store records');
-
     await withGlobal('localStorage', { getItem: () => JSON.stringify({ bad: true }) }, async () => {
         assert.deepStrictEqual(
             reader.loadBookshelf(),
@@ -157,7 +147,11 @@ async function run() {
     deleteReader.bookshelf = [{ fileName: 'same.epub', title: 'legacy' }];
     assert.deepStrictEqual(
         await collectDeleteTargets(deleteReader, { id: 'sha256:new', fileName: 'same.epub' }),
-        [{ storeName: 'bookFiles', key: 'sha256:new' }],
+        [
+            { storeName: 'bookFiles', key: 'sha256:new' },
+            { storeName: 'covers', key: 'sha256:new' },
+            { storeName: 'locations', key: 'sha256:new' }
+        ],
         'deleteBookData must preserve legacy same-name data while a legacy bookshelf entry remains'
     );
 
@@ -165,7 +159,11 @@ async function run() {
     legacyDeleteReader.bookshelf = [];
     assert.deepStrictEqual(
         await collectDeleteTargets(legacyDeleteReader, { fileName: 'same.epub' }),
-        [{ storeName: 'books', key: 'same.epub' }],
+        [
+            { storeName: 'books', key: 'same.epub' },
+            { storeName: 'covers', key: 'same.epub' },
+            { storeName: 'locations', key: 'same.epub' }
+        ],
         'deleteBookData must still delete legacy-only book data'
     );
 

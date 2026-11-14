@@ -2,7 +2,7 @@
 
 一个功能丰富的在线 EPUB 电子书阅读器，支持文字和图片显示、字体调整、主题切换、双页模式等功能。网页版阅读链接 https://epub.space.minimaxi.com/
 
-当前根目录版本是原生 JavaScript 静态应用，所有运行所需脚本均从本地 `libs/` 加载，可直接离线打开。
+当前根目录版本是原生 JavaScript 静态应用，第三方库和应用模块均随项目提供，可直接离线打开，无需安装前端依赖或构建。
 
 ## 功能特性
 
@@ -17,6 +17,7 @@
   - 点击按钮翻页
   - 键盘方向键翻页
   - 鼠标滚轮翻页
+  - 在正文中左右滑动翻页（保留点按、文字选择和双指缩放）
 - **目录导航**：快速跳转到指定章节
 - **页码显示**：实时显示当前页码和总页数
 - **进度条**：可视化显示阅读进度
@@ -76,8 +77,10 @@
 - **文件压缩**：JSZip
 - **依赖加载**：本地 `libs/epub.js`、`libs/jszip.min.js`，不依赖 CDN 才能启动
 - **数据存储**：
-  - LocalStorage（设置、书架信息、阅读 CFI）
-  - IndexedDB（电子书文件数据）
+  - LocalStorage：设置、轻量书架信息，以及按书籍分别保存的进度和 CFI
+  - IndexedDB：电子书文件、封面、阅读位置索引
+  - 连续翻页的进度写入会合并，在切书、页面隐藏或离开页面时立即补存
+  - 旧书架会自动迁移；封面成功写入 IndexedDB 后才从 LocalStorage 移除
 
 ## 浏览器兼容性
 
@@ -90,8 +93,13 @@
 ```
 epub-reader/
 ├── index.html          # 主页面
-├── app.js             # 应用逻辑
+├── app.js             # 阅读会话、书架及界面协调
+├── reader-storage.js  # 数据库事务和按书籍保存进度
+├── reader-locations.js # 位置索引生成和缓存
+├── reader-input.js    # 键盘、滚轮、正文触摸事件
+├── reader-settings.js # 设置校验和正文样式
 ├── styles.css         # 样式文件
+├── tests/             # 回归、行为及真实浏览器测试
 ├── libs/              # 第三方库
 │   ├── epub.js        # EPUB 解析库
 │   └── jszip.min.js   # ZIP 压缩库
@@ -100,6 +108,15 @@ epub-reader/
 ```
 
 ## 最近更新
+
+### 阅读和存储优化 (2026-11-14)
+- 单页／双页切换复用阅读实例，避免重复追加位置索引导致进度变化
+- 位置索引在后台生成并缓存，重新打开同一本书时复用
+- 修复旧书籍迁移期间快速切书造成的状态覆盖
+- 正文 iframe 支持键盘、滚轮和横向触摸翻页；设置控件保留自身键盘行为
+- 封面存入 IndexedDB，翻页只保存当前书的进度，不再反复序列化整个书架
+- 保存失败会提示用户；删除失败保留或恢复书架记录
+- 调整窄屏工具栏和书架面板，支持 320px 宽度
 
 ### Bug 修复 (2026-07-05)
 - 修复本地 `libs/epub.js` 损坏导致离线运行失败的问题
@@ -113,8 +130,15 @@ epub-reader/
 
 ```powershell
 node --check app.js
+node tests/regression.test.js
+node --test tests/reader.test.js
+node tests/browser.test.js
 node -e "const fs=require('fs'), vm=require('vm'); const ctx={window:{}, self:{}, console}; ctx.window.window=ctx.window; ctx.window.self=ctx.window; ctx.self=ctx.window; vm.runInNewContext(fs.readFileSync('libs/jszip.min.js','utf8'), ctx.window); vm.runInNewContext(fs.readFileSync('libs/epub.js','utf8'), ctx.window); console.log(typeof ctx.window.JSZip, typeof ctx.window.ePub, ctx.window.ePub && ctx.window.ePub.VERSION);"
 ```
+
+测试使用 Node.js 20 或更新版本。浏览器测试通过本机 Chrome、Chromium 或 Edge 的无头模式运行，使用独立临时配置，不读取日常浏览数据；如未自动找到浏览器，可设置环境变量 `BROWSER_PATH` 为浏览器可执行文件路径。
+
+浏览器测试会生成两章 EPUB，验证导入、旧数据库迁移、封面保存、进度恢复、位置索引缓存、正文交互、存储失败和 320–1280px 工具栏布局。应用仍支持直接打开 `index.html`；测试中的本地服务器仅用于自动化验证。
 
 ## 已知问题
 
