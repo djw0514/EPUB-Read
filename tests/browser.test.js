@@ -42,22 +42,74 @@ async function runHttpChecks(exerciseSource, reloadSource, reportUrl) {
         await open();
         const expected = await frame.contentWindow.eval('(' + exerciseSource + ')()');
         checkErrors();
-        await report({ stage: 'import, v3 migration, covers, layout switching, iframe keyboard/wheel/touch, quota and abort handling' });
+        await report({ stage: 'v3 migration, transaction rollback, bad imports, reflow, seeking, search, highlights, notes and immersive mode' });
         await open();
         await frame.contentWindow.eval('(' + reloadSource + ')(' + JSON.stringify(expected) + ')');
         checkErrors();
-        await report({ stage: 'reload, reading-position restore, settings and index cache' });
+        await report({ stage: 'reload, reading position, settings, index cache, lazy covers, bookmark and note persistence' });
         for (const width of [320, 375, 390, 768, 1280]) {
             frame.style.width = width + 'px';
             await new Promise(resolve => setTimeout(resolve, 120));
-            const buttons = [...frame.contentDocument.querySelectorAll('.toolbar button')];
+            const buttons = [...frame.contentDocument.querySelectorAll('.toolbar button, .reader-footer button, #progress')];
             if (!buttons.every(button => {
                 const box = button.getBoundingClientRect();
                 return box.left >= 0 && box.right <= frame.contentWindow.innerWidth && box.width >= 32;
             })) throw new Error('Toolbar overflows at width ' + width);
         }
         checkErrors();
-        await report({ stage: 'toolbar layout at 320, 375, 390, 768 and 1280 px', done: true });
+        await report({ stage: 'toolbar and reading controls at 320, 375, 390, 768 and 1280 px' });
+        const other = document.createElement('iframe');
+        other.style.cssText = 'position:fixed;top:0;left:0;width:390px;height:844px;border:0';
+        document.body.append(other);
+        await new Promise(resolve => { other.onload = resolve; other.src = '/index.html'; });
+        const a = frame.contentWindow.epubReader, b = other.contentWindow.epubReader;
+        await b.bookshelfReady;
+        const waitFor = async (predicate, description) => {
+            for (let i = 0; i < 100; i++) {
+                if (predicate()) return;
+                await new Promise(resolve => setTimeout(resolve, 30));
+            }
+            throw new Error(description + ' ' + JSON.stringify([a, b].map(r => r.bookshelf.map(book => book.id))));
+        };
+        const sample = await a.loadBookData(a.bookshelf[0]);
+        const create = (reader, id) => reader.addToBookshelf({
+            id, title: id, fileName: id + '.epub', lastRead: new Date().toISOString()
+        }, sample);
+        await Promise.all([create(a, 'A'), create(b, 'B')]);
+        await waitFor(() => a.bookshelf.length === 3 && b.bookshelf.length === 3, 'Concurrent imports must be visible to both readers');
+        await b.storage.writeMark({ bookId: 'A', id: 'note', type: 'note', text: 'sample' });
+        await a.removeFromBookshelf('A');
+        await waitFor(() => b.bookshelf.length === 2, 'Delete must propagate to the other reader');
+        const ids = (await b.storage.readShelf()).map(book => book.id);
+        if (ids.includes('A') || !ids.includes('B') || !ids.includes(expected.id)) throw new Error('Unrelated bookshelf entries must survive');
+        if ((await b.storage.readMarks('A')).length || await a.storage.get('bookFiles', 'A')) throw new Error('Deleting a book left orphan records');
+        if (!await a.storage.get('bookFiles', 'B')) throw new Error('Deleting a book affected another reader');
+        await b.removeFromBookshelf('B');
+        await waitFor(() => a.bookshelf.length === 1, 'Both readers must converge after deletion');
+        await report({ stage: 'two concurrent readers, shelf synchronization and deletion cleanup' });
+
+        await b.storage.transaction(['shelf', 'covers'], 'readwrite', tx => {
+            for (let i = 0; i < 300; i++) {
+                const key = 'sample-' + i;
+                tx.objectStore('shelf').put({ key, info: { id: key, title: key, fileName: key, coverStored: true } });
+                tx.objectStore('covers').put({ id: key, data: expected.cover });
+            }
+        });
+        const batches = [];
+        const readCovers = b.storage.readCovers.bind(b.storage);
+        b.storage.readCovers = keys => { batches.push(keys.length); return readCovers(keys); };
+        await b.refreshShelf();
+        if (batches.length || b.bookshelfList.querySelector('.bookshelf-item')) throw new Error('The hidden shelf loaded covers');
+        b.bookshelfBtn.click();
+        if (batches.length !== 1 || batches[0] > 16 || b.bookshelfList.childElementCount > 16) throw new Error('Shelf did not limit initial rendering');
+        b.bookshelfList.scrollTop = b.bookshelfList.scrollHeight;
+        await waitFor(() => b.bookshelfList.childElementCount === 32, 'Scrolling should append another page');
+        b.shelfSearch.value = 'sample-299';
+        b.shelfSearch.dispatchEvent(new Event('input'));
+        if (b.bookshelfList.childElementCount !== 1 || !b.bookshelfList.textContent.includes('sample-299')) throw new Error('Shelf filtering failed');
+        checkErrors();
+        if (other.contentWindow.testErrors.length) throw new Error(other.contentWindow.testErrors.join('\n'));
+        await report({ stage: '300 additional books, hidden shelf without cover reads, lazy batches and filtering', done: true });
     } catch (error) { await report({ error: error.stack || String(error) }); }
 }
 
@@ -84,7 +136,7 @@ async function run() {
     const baseHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
     const instrumented = baseHtml.replace('<head>', '<head><script>(' + captureBrowserErrors.toString() + ')()</script>');
     const sources = [exerciseReader.toString(), verifyReload.toString()];
-    const routes = new Set(['app.js', 'styles.css', 'reader-storage.js', 'reader-input.js', 'reader-settings.js', 'reader-locations.js', 'libs/jszip.min.js', 'libs/epub.js']);
+    const routes = new Set(['styles.css', ...Array.from(baseHtml.matchAll(/<script src="([\w./-]+\.js)"/g), match => match[1])]);
     const server = http.createServer((request, response) => {
         const route = request.url.split('?')[0];
         if (route === '/report') {

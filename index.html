@@ -17,7 +17,7 @@
                     <polyline points="15,18 9,12 15,6"></polyline>
                 </svg>
             </button>
-            <span id="pageInfo">0 / 0</span>
+            <span id="pageInfo" title="本章页码">0 / 0</span>
             <button id="nextBtn" class="toolbar-btn" title="下一页" disabled>
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <polyline points="9,18 15,12 9,6"></polyline>
@@ -61,7 +61,7 @@
         <aside id="tocPanel" class="toc-panel">
             <div class="panel-header">
                 <h3>目录</h3>
-                <button id="closeToc" class="close-btn">&times;</button>
+                <button id="closeToc" class="close-btn" aria-label="关闭目录">&times;</button>
             </div>
             <div id="tocList" class="toc-list">
                 <p class="placeholder-text">请先打开一个EPUB文件</p>
@@ -91,7 +91,7 @@
         <aside id="settingsPanel" class="settings-panel">
             <div class="panel-header">
                 <h3>阅读设置</h3>
-                <button id="closeSettings" class="close-btn">&times;</button>
+                <button id="closeSettings" class="close-btn" aria-label="关闭设置">&times;</button>
             </div>
 
             <div class="settings-section">
@@ -104,7 +104,7 @@
             </div>
 
             <div class="settings-section">
-                <h4>字体样式</h4>
+                <h4><label for="fontFamily">字体样式</label></h4>
                 <select id="fontFamily" class="setting-select">
                     <option value="default">默认字体</option>
                     <option value="'SimSun', 'STSong', serif">宋体</option>
@@ -117,7 +117,7 @@
             </div>
 
             <div class="settings-section">
-                <h4>显示模式</h4>
+                <h4><label for="displayMode">显示模式</label></h4>
                 <select id="displayMode" class="setting-select">
                     <option value="single">单页模式</option>
                     <option value="double">双页模式</option>
@@ -165,19 +165,19 @@
             </div>
 
             <div class="settings-section">
-                <h4>行距</h4>
+                <h4><label for="lineHeight">行距</label></h4>
                 <input type="range" id="lineHeight" min="1" max="3" step="0.1" value="1.6" class="range-input">
                 <span id="lineHeightDisplay">1.6</span>
             </div>
 
             <div class="settings-section">
-                <h4>页边距</h4>
+                <h4><label for="padding">页边距</label></h4>
                 <input type="range" id="padding" min="0" max="100" step="5" value="40" class="range-input">
                 <span id="paddingDisplay">40px</span>
             </div>
 
             <div class="settings-section">
-                <h4>亮度</h4>
+                <h4><label for="brightness">亮度</label></h4>
                 <input type="range" id="brightness" min="50" max="150" step="5" value="100" class="range-input">
                 <span id="brightnessDisplay">100%</span>
             </div>
@@ -186,16 +186,83 @@
         <aside id="bookshelfPanel" class="bookshelf-panel">
             <div class="panel-header">
                 <h3>我的书架</h3>
-                <button id="closeBookshelf" class="close-btn">&times;</button>
+                <button id="closeBookshelf" class="close-btn" aria-label="关闭书架">&times;</button>
+            </div>
+            <div class="shelf-filters">
+                <input type="search" id="shelfSearch" aria-label="筛选书架" placeholder="搜索书名或作者">
+                <select id="shelfSort" aria-label="书架排序">
+                    <option value="recent">最近阅读</option>
+                    <option value="title">书名排序</option>
+                </select>
             </div>
             <div id="bookshelfList" class="bookshelf-list">
                 <p class="placeholder-text">书架是空的，点击工具栏的导入按钮添加书籍</p>
             </div>
         </aside>
+        <aside id="toolsPanel" class="tools-panel" aria-label="书内搜索、书签和笔记">
+            <div class="panel-header">
+                <h3>阅读工具</h3>
+                <button type="button" id="closeTools" class="close-btn" aria-label="关闭阅读工具">&times;</button>
+            </div>
+            <nav class="tool-tabs" aria-label="选择阅读工具">
+                <button type="button" data-tool="search">全文搜索</button>
+                <button type="button" data-tool="bookmarks">书签</button>
+                <button type="button" data-tool="notes">笔记</button>
+            </nav>
+            <section id="searchView" class="tool-view">
+                <form id="searchForm" class="search-form">
+                    <input type="search" id="searchQuery" aria-label="搜索本书" required maxlength="160" placeholder="输入书中的文字">
+                    <button class="primary-action">搜索</button>
+                </form>
+                <p id="searchStatus" class="tool-hint" role="status"></p>
+                <div id="searchResults"></div>
+                <button type="button" id="moreMatches" class="secondary-action" hidden>继续查找</button>
+            </section>
+            <section id="bookmarksView" class="tool-view" hidden>
+                <button type="button" id="pageBookmark" class="secondary-action">添加当前页书签</button>
+                <div id="bookmarkList"></div>
+            </section>
+            <section id="notesView" class="tool-view" hidden>
+                <button type="button" id="pageNote" class="secondary-action">在当前页写笔记</button>
+                <form id="noteForm" hidden>
+                    <blockquote id="noteQuote" hidden></blockquote>
+                    <textarea id="noteText" rows="4" maxlength="8000" placeholder="写下你的想法…" aria-label="笔记内容"></textarea>
+                    <div class="note-actions">
+                        <button type="button" id="cancelNote" class="quiet-action">取消</button>
+                        <button class="primary-action">保存笔记</button>
+                    </div>
+                </form>
+                <div id="noteList"></div>
+            </section>
+        </aside>
     </main>
 
-    <div id="progressBar" class="progress-bar">
-        <div id="progress" class="progress"></div>
+    <footer class="reader-footer" aria-label="阅读工具">
+        <button id="searchBtn" class="toolbar-btn" title="全文搜索 (Ctrl+F)" aria-label="全文搜索">
+            <svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m16 16 5 5"/></svg>
+        </button>
+        <button id="bookmarkBtn" class="toolbar-btn" title="添加当前页书签 (Ctrl+D)" aria-label="添加当前页书签" aria-pressed="false">
+            <svg viewBox="0 0 24 24"><path d="M5 4a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v17l-7-5-7 5z"/></svg>
+        </button>
+        <button id="notesBtn" class="toolbar-btn" title="书签与笔记" aria-label="书签与笔记">
+            <svg viewBox="0 0 24 24"><path d="M5 3h13a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5zM8 3v18M11 8h6m-6 4h5"/></svg>
+        </button>
+        <input id="progress" type="range" min="0" max="100" value="0" disabled aria-label="全书进度" title="拖动跳转到全书位置">
+        <output id="progressText" for="progress">0%</output>
+        <button id="focusBtn" class="toolbar-btn" title="沉浸阅读" aria-label="进入沉浸阅读">
+            <svg viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>
+        </button>
+    </footer>
+    <button id="exitFocus" title="退出沉浸阅读 (Esc)" aria-label="退出沉浸阅读" hidden>
+        <svg viewBox="0 0 24 24"><path d="M3 9h6V3m6 0v6h6m0 6h-6v6m-6 0v-6H3"/></svg>
+    </button>
+    <div class="selection-tools" id="selectionTools" hidden>
+        <button id="highlightText">高亮</button>
+        <button id="annotateText">写笔记</button>
+        <button id="dismissSelection" aria-label="取消选择">&times;</button>
+    </div>
+    <div id="notification" role="status" hidden>
+        <span id="noticeText"></span><button id="cancelLoad" hidden>取消</button>
     </div>
 
     <script src="libs/jszip.min.js"></script>
@@ -203,6 +270,11 @@
     <script src="reader-storage.js"></script>
     <script src="reader-input.js"></script>
     <script src="reader-locations.js"></script>
+    <script src="reader-session.js"></script>
+    <script src="reader-bookshelf.js"></script>
+    <script src="reader-navigation.js"></script>
+    <script src="reader-search.js"></script>
+    <script src="reader-tools.js"></script>
     <script src="reader-settings.js"></script>
     <script src="app.js"></script>
 </body>

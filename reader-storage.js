@@ -2,7 +2,7 @@
 class ReaderStorage {
     constructor() {
         this.dbName = 'EpubReaderDB';
-        this.dbVersion = 4;
+        this.dbVersion = 5;
         this.connection = null;
     }
 
@@ -14,7 +14,8 @@ class ReaderStorage {
             request.onupgradeneeded = () => {
                 const db = request.result;
                 for (const [name, keyPath] of [
-                    ['bookFiles', 'id'], ['books', 'fileName'], ['covers', 'id'], ['locations', 'id']
+                    ['bookFiles', 'id'], ['books', 'fileName'], ['covers', 'id'], ['locations', 'id'],
+                    ['shelf', 'key'], ['state', 'key'], ['marks', ['bookId', 'id']]
                 ]) {
                     if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath });
                 }
@@ -56,33 +57,156 @@ class ReaderStorage {
         });
     }
 
-    put(store, value) {
-        return this.transaction([store], 'readwrite', tx => { tx.objectStore(store).put(value); });
+    // Read the migration flag and copy the entire old shelf in the same transaction.
+    // Other tabs cannot repeat the import after a book has been deleted.
+    migrateShelf(legacy) {
+        return this.transaction(['shelf', 'state', 'covers'], 'readwrite', tx => {
+            const state = tx.objectStore('state');
+            const request = state.get('legacyShelf');
+            request.onsuccess = () => {
+                if (request.result) return;
+                for (const book of legacy) {
+                    const key = book.id || book.fileName;
+                    const { cover, ...info } = book;
+                    if (cover) {
+                        tx.objectStore('covers').put({ id: key, data: cover });
+                        info.coverStored = true;
+                    }
+                    tx.objectStore('shelf').put({ key, info });
+                }
+                state.put({ key: 'legacyShelf' });
+            };
+        });
     }
 
-    saveBook(id, data, fileName, cover) {
-        return this.transaction(['bookFiles', 'covers'], 'readwrite', tx => {
-            tx.objectStore('bookFiles').put({ id, data, fileName, savedAt: new Date().toISOString() });
-            if (cover) tx.objectStore('covers').put({ id, data: cover });
+    readShelf() {
+        return this.transaction(['shelf'], 'readonly', tx => {
+            const request = tx.objectStore('shelf').getAll();
+            return () => request.result.map(record => record.info);
+        });
+    }
+
+    readCovers(keys) {
+        return this.transaction(['covers'], 'readonly', tx => {
+            const covers = tx.objectStore('covers');
+            const requests = keys.map(key => covers.get(key));
+            return () => requests.map(request => request.result);
+        });
+    }
+
+    // Book bytes, cover and visible entry either all commit or all roll back.
+    saveBook(book, data, legacyKey = null, signal) {
+        const { cover, ...info } = book;
+        const { id, fileName } = info;
+        if (cover) info.coverStored = true;
+        const stores = ['bookFiles', 'covers', 'shelf'];
+        if (legacyKey) stores.push('books', 'locations', 'marks');
+        return this.transaction(stores, 'readwrite', tx => {
+            const shelf = tx.objectStore('shelf');
+            const save = () => {
+                tx.objectStore('bookFiles').put({ id, data, fileName, savedAt: new Date().toISOString() });
+                if (cover) tx.objectStore('covers').put({ id, data: cover });
+                shelf.put({ key: id, info });
+            };
+            if (!legacyKey) return save();
+            // A cancelled legacy open must leave the filename-keyed record usable.
+            if (signal?.aborted) { tx.abort(); return; }
+            if (signal) {
+                const cancel = () => {
+                    try { tx.abort(); } catch { /* The commit already completed. */ }
+                };
+                const cleanup = () => signal.removeEventListener('abort', cancel);
+                signal.addEventListener('abort', cancel, { once: true });
+                tx.addEventListener('complete', cleanup, { once: true });
+                tx.addEventListener('abort', cleanup, { once: true });
+            }
+            const previous = shelf.get(legacyKey);
+            previous.onsuccess = () => {
+                // A concurrent delete or migration must never resurrect the legacy entry.
+                if (!previous.result) { tx.abort(); return; }
+                const existing = shelf.get(id);
+                existing.onsuccess = () => {
+                    if (!existing.result) save();
+                    else {
+                        const files = tx.objectStore('bookFiles');
+                        const stored = files.getKey(id);
+                        stored.onsuccess = () => {
+                            if (stored.result === undefined) files.put({ id, data, fileName, savedAt: new Date().toISOString() });
+                        };
+                    }
+                    shelf.delete(legacyKey);
+                    tx.objectStore('books').delete(legacyKey);
+                    tx.objectStore('covers').delete(legacyKey);
+                    tx.objectStore('locations').delete(legacyKey);
+                    const marks = tx.objectStore('marks');
+                    const old = marks.getAll(this.markRange(legacyKey));
+                    old.onsuccess = () => {
+                        marks.delete(this.markRange(legacyKey));
+                        for (const mark of old.result) marks.put({ ...mark, bookId: id });
+                    };
+                };
+            };
         });
     }
 
     async loadBook(info) {
-        if (info.id) {
-            const record = await this.get('bookFiles', info.id);
-            if (record) return record.data;
-        }
-        const legacy = info.fileName && await this.get('books', info.fileName);
-        return legacy ? legacy.data : null;
+        const record = info.id ? await this.get('bookFiles', info.id) : await this.get('books', info.fileName);
+        return record?.data || null;
     }
 
     deleteBook(info, deleteLegacy) {
-        return this.transaction(['bookFiles', 'books', 'covers', 'locations'], 'readwrite', tx => {
-            if (info.id) tx.objectStore('bookFiles').delete(info.id);
-            if (deleteLegacy && info.fileName) tx.objectStore('books').delete(info.fileName);
+        const stores = ['bookFiles', 'books', 'covers', 'locations', 'shelf', 'marks'];
+        return this.transaction(stores, 'readwrite', tx => {
             const key = info.id || info.fileName;
+            if (info.id) tx.objectStore('bookFiles').delete(info.id);
+            if (deleteLegacy && !info.id) tx.objectStore('books').delete(info.fileName);
+            if (deleteLegacy && info.id && info.fileName) {
+                const legacy = tx.objectStore('shelf').getKey(info.fileName);
+                legacy.onsuccess = () => {
+                    if (legacy.result === undefined) {
+                        tx.objectStore('books').delete(info.fileName);
+                        tx.objectStore('covers').delete(info.fileName);
+                        tx.objectStore('locations').delete(info.fileName);
+                    }
+                };
+            }
             tx.objectStore('covers').delete(key);
             tx.objectStore('locations').delete(key);
+            tx.objectStore('shelf').delete(key);
+            tx.objectStore('marks').delete(this.markRange(key));
+        });
+    }
+
+    // Indexing may finish after an import failed or the book was removed.
+    saveLocations(record) {
+        return this.transaction(['shelf', 'locations'], 'readwrite', tx => {
+            const request = tx.objectStore('shelf').getKey(record.id);
+            request.onsuccess = () => {
+                if (request.result !== undefined) tx.objectStore('locations').put(record);
+            };
+        });
+    }
+
+    markRange(bookId) {
+        return IDBKeyRange.bound([bookId], [bookId, []]);
+    }
+
+    readMarks(bookId) {
+        return this.transaction(['marks'], 'readonly', tx => {
+            const request = tx.objectStore('marks').getAll(this.markRange(bookId));
+            return () => request.result;
+        });
+    }
+
+    writeMark(mark, remove = false) {
+        return this.transaction(['shelf', 'marks'], 'readwrite', tx => {
+            const request = tx.objectStore('shelf').getKey(mark.bookId);
+            request.onsuccess = () => {
+                if (request.result === undefined) { tx.abort(); return; }
+                const marks = tx.objectStore('marks');
+                if (remove) marks.delete([mark.bookId, mark.id]);
+                else marks.put(mark);
+            };
         });
     }
 

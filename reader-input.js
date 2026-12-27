@@ -13,18 +13,25 @@ class ReaderInput {
     }
 
     keyboard(event) {
-        if (!this.reader.rendition || event.defaultPrevented || event.isComposing || this.isControl(event.target)) return;
+        if (event.defaultPrevented || event.isComposing) return;
         if (event.key === 'Escape') {
-            [this.reader.tocPanel, this.reader.settingsPanel, this.reader.bookshelfPanel].forEach(panel => this.reader.closePanel(panel));
+            if (this.reader.panels.some(panel => panel.classList.contains('active'))) this.reader.closePanels();
+            else this.reader.tools?.setFocusMode(false);
             return;
         }
+        if (!this.reader.rendition || this.isControl(event.target)) return;
         if (!event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
             if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
                 event.preventDefault();
                 event.key === 'ArrowLeft' ? this.reader.prevPage() : this.reader.nextPage();
             }
         } else if ((event.ctrlKey || event.metaKey) && !event.altKey) {
-            if (['+', '=', '-'].includes(event.key)) {
+            const key = event.key.toLowerCase();
+            if (!event.shiftKey && (key === 'f' || key === 'd')) {
+                event.preventDefault();
+                if (key === 'f') this.reader.tools.open('search');
+                else this.reader.tools.toggleBookmark();
+            } else if (['+', '=', '-'].includes(event.key)) {
                 event.preventDefault();
                 this.reader.adjustFontSize(event.key === '-' ? -2 : 2);
             }
@@ -60,6 +67,10 @@ class ReaderInput {
             listeners.push(() => doc.removeEventListener(type, guarded, options));
         };
         on('keydown', event => this.keyboard(event));
+        on('click', () => {
+            this.reader.closePanels();
+            if (!doc.getSelection()?.toString()) this.reader.tools.clearSelection();
+        });
         on('wheel', event => this.wheel(event, true), { passive: false });
         let start = null;
         on('touchstart', event => {

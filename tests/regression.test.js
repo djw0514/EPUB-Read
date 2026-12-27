@@ -69,7 +69,8 @@ async function collectDeleteTargets(reader, bookInfo) {
         }
     };
 
-    await withGlobal('indexedDB', indexedDB, () => reader.deleteBookData(bookInfo));
+    await withGlobal('IDBKeyRange', { bound: ([key]) => key }, () =>
+        withGlobal('indexedDB', indexedDB, () => reader.deleteBookData(bookInfo)));
     return deletes;
 }
 
@@ -150,7 +151,9 @@ async function run() {
         [
             { storeName: 'bookFiles', key: 'sha256:new' },
             { storeName: 'covers', key: 'sha256:new' },
-            { storeName: 'locations', key: 'sha256:new' }
+            { storeName: 'locations', key: 'sha256:new' },
+            { storeName: 'shelf', key: 'sha256:new' },
+            { storeName: 'marks', key: 'sha256:new' }
         ],
         'deleteBookData must preserve legacy same-name data while a legacy bookshelf entry remains'
     );
@@ -162,7 +165,9 @@ async function run() {
         [
             { storeName: 'books', key: 'same.epub' },
             { storeName: 'covers', key: 'same.epub' },
-            { storeName: 'locations', key: 'same.epub' }
+            { storeName: 'locations', key: 'same.epub' },
+            { storeName: 'shelf', key: 'same.epub' },
+            { storeName: 'marks', key: 'same.epub' }
         ],
         'deleteBookData must still delete legacy-only book data'
     );

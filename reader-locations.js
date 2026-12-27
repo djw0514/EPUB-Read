@@ -19,16 +19,22 @@ class ReaderLocations {
         try { cached = await this.storage.get('locations', id); }
         catch (error) { console.warn('读取位置缓存失败，将重新生成:', error); }
         if (!isActive()) return;
-        if (cached?.version === this.cacheVersion && Array.isArray(cached.items) && cached.items.length &&
+        if (cached?.version === this.cacheVersion && Array.isArray(cached.items) &&
+            (cached.items.length || cached.textless === true) &&
             cached.items.every(cfi => typeof cfi === 'string' && cfi.startsWith('epubcfi(')) &&
             new Set(cached.items).size === cached.items.length) {
             book.locations.load(cached.items);
             return;
         }
-        if (!book.locations.length()) await book.locations.generate(1000);
+        let generated;
+        if (!book.locations.length()) {
+            // The bundled engine waits 100 ms per chapter. Keep a short yield between chapters.
+            if (book.locations.pause === 100) book.locations.pause = 12;
+            generated = await book.locations.generate(1000);
+        }
         if (!isActive()) return;
-        const items = JSON.parse(book.locations.save());
-        try { await this.storage.put('locations', { id, version: this.cacheVersion, items }); }
+        const items = Array.isArray(generated) ? generated : JSON.parse(book.locations.save());
+        try { await this.storage.saveLocations({ id, version: this.cacheVersion, items, textless: items.length === 0 }); }
         catch (error) { console.warn('保存位置缓存失败:', error); }
     }
 }
